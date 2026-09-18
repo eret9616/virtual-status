@@ -33,13 +33,25 @@ UU 装好后有四个进程常驻（`UURemoteDaemon` / `UURemoteService` / `UURe
 - **线程数**：断开后要几十秒才慢慢从 28 降回 24，期间会误报"还在被控"。
 - **虚拟显示器 / CGEventTap**：全程没变化 —— UU 不建虚拟屏，也不挂 event tap（它是 `CGEventPost` 直接注入，不是 tap），这两条路都探不到。
 
-读 socket 用 libproc（`proc_pidinfo` + `proc_pidfdinfo`），等价于 `lsof -a -p <pid> -i` 但不 fork 子进程 —— 轮询间隔 1.5s，每次起个 lsof 太浪费。UURemoteServer 跟本 App 同用户，读它的 fd 不需要额外授权。
+读 socket 用 libproc（`proc_pidinfo` + `proc_pidfdinfo`），等价于 `lsof -a -p <pid> -i` 但不 fork 子进程 —— 每次起个 lsof 太浪费。UURemoteServer 跟本 App 同用户，读它的 fd 不需要额外授权。
 
 ## 资源占用
 
-稳态 **0.01% CPU**、约 47MB 内存。轮询本身可以忽略：找 pid 要遍历全系统进程（0.64ms），所以缓存住，之后每次只读已知 pid 的 fd（0.03ms）—— 每 1.5s 一次相当于 0.002%。
+`powermetrics` 实测 **0.15 CPU ms/s、0.25 次唤醒/秒**。
 
-踩过的坑：第一版是 1.2% CPU，**跟轮询无关，是 SwiftUI**。`MenuBarExtra` 即使菜单关着，只要 `ObservableObject` 发出 `objectWillChange` 就会重算菜单内容。第一版把每周期都在变的 socket 计数也设成了 `@Published`，等于每 1.5s 强制重画一遍菜单栏，白烧掉 120 倍于检测本身的 CPU。
+轮询本身可以忽略：找 pid 要遍历全系统进程（0.64ms），所以缓存住，之后每次只读已知 pid 的 fd（0.03ms）。
+
+能耗的大头是**唤醒 CPU 的次数**（打断芯片深度睡眠），不是那 0.03ms 的计算量。所以：
+
+- 空闲 5s / 被控 2s 分场景轮询。空闲是绝大多数时间，省电全靠这里；被控时 UU 自己在烧 10~15% CPU，我们这点开销是噪声，可以查勤点好快速发现断开。
+- `Timer.tolerance` 设为间隔的 50%，允许系统把我们的唤醒和别的唤醒合并，而不是单独唤醒一次。
+- 连接方向不防抖，抵掉间隔变长带来的延迟（最坏 3s → 5s）；断开方向保留 2 次确认防横跳。
+
+调整前是 1.5s 固定间隔、无 tolerance：0.47 CPU ms/s、0.70 次唤醒/秒。
+
+### 踩过的坑:1.2% CPU 不是轮询造成的
+
+最早一版是 1.2% CPU，**跟轮询无关，是 SwiftUI**。`MenuBarExtra` 即使菜单关着，只要 `ObservableObject` 发出 `objectWillChange` 就会重算菜单内容。那一版把每周期都在变的 socket 计数也设成了 `@Published`，等于每个周期强制重画一遍菜单栏，白烧掉 100 多倍于检测本身的 CPU。
 
 对照实验（两个最小 SwiftUI App，只差 publish 策略）：
 
@@ -48,7 +60,9 @@ UU 装好后有四个进程常驻（`UURemoteDaemon` / `UURemoteService` / `UURe
 | 每 1.5s 改 `@Published` | 0.2% |
 | 只在 bool 真翻转时改 | 0% |
 
-所以现在只有 `isControlled` 和三个开关是 `@Published`；socket 计数这类诊断数字改成菜单打开时当场读一次（`liveSnapshot()`）。代价是菜单开着的时候数字不会自己跳，要重开菜单才刷新 —— 换 120 倍 CPU 值得。
+所以现在只有 `isControlled` 和三个开关是 `@Published`；socket 计数这类诊断数字改成菜单打开时当场读一次（`liveSnapshot()`）。代价是菜单开着的时候数字不会自己跳，要重开菜单才刷新。
+
+诊断手段:`ps -o time= -p <pid>` 取两次算差值(别信 `%cpu` 那列的瞬时值)、`sample <pid> 3` 看调用栈、`sudo powermetrics --samplers tasks` 看唤醒次数。
 
 ## 权限
 
