@@ -1,0 +1,329 @@
+import AppKit
+import Darwin
+import Foundation
+
+// MARK: - 检测
+
+/// UURemoteServer 的 socket 快照。
+///
+/// 判据来自 2026-09-17 的实测：被控期间 69 次采样全部是 `listen == 6`，
+/// 断开后 10 次采样全部是 `listen == 0`，切换发生在同一秒内，无过渡态。
+/// 这些 LISTEN socket 是 UU 为 P2P 直连开的，只在会话存在时存在。
+///
+/// 另外两个看起来能用但实际不行的指标：
+/// - CPU：被控时 10~15%，但空闲时有瞬时毛刺能冲到 15%，单独用会误判。
+/// - 线程数：被控 28 / 空闲 24，但断开后要几十秒才慢慢降回去，会误报"还在被控"。
+struct SocketStats {
+    var listen = 0
+    var established = 0
+    var udp = 0
+
+    /// UU 有没有在给远端开 P2P 监听 —— 即这台机器是否正被控制。
+    var isControlled: Bool { listen > 0 }
+}
+
+enum UUDetector {
+    /// UURemoteServer 的可执行文件路径后缀。UU 有四个进程常驻
+    /// (UURemoteDaemon / UURemoteService / UURemote / UURemoteServer)，
+    /// 只有 Helpers/UURemoteServer 这个负责实际的串流与 P2P。
+    private static let serverPathSuffix = "UURemote.app/Contents/Helpers/UURemoteServer"
+
+    /// 缓存住 UURemoteServer 的 pid。
+    ///
+    /// 找 pid 要遍历全系统进程并对每个调 `proc_pidpath`，实测 0.64ms；
+    /// 而拿已知 pid 读 socket 只要 0.03ms。UURemoteServer 是常驻进程，
+    /// pid 几乎不变，所以缓存起来，只在读不到时才重新找。
+    private static var cachedPid: pid_t?
+
+    /// 当前是否正被网易 UU 远程控制。UU 没装或没跑都算 nil。
+    static func currentStats() -> SocketStats? {
+        if let pid = cachedPid, let stats = socketStats(pid: pid) {
+            return stats
+        }
+        // 缓存失效（进程重启或首次调用），重新找一次。
+        guard let pid = findServerPid() else {
+            cachedPid = nil
+            return nil
+        }
+        cachedPid = pid
+        return socketStats(pid: pid)
+    }
+
+    private static func findServerPid() -> pid_t? {
+        var size = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        guard size > 0 else { return nil }
+
+        let capacity = Int(size) / MemoryLayout<pid_t>.size + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        size = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, size)
+        guard size > 0 else { return nil }
+
+        let count = min(Int(size) / MemoryLayout<pid_t>.size, capacity)
+        var pathBuf = [CChar](repeating: 0, count: 4096)
+
+        for pid in pids.prefix(count) where pid > 0 {
+            pathBuf.withUnsafeMutableBufferPointer { $0.baseAddress?.update(repeating: 0, count: $0.count) }
+            guard proc_pidpath(pid, &pathBuf, 4096) > 0 else { continue }
+            if String(cString: pathBuf).hasSuffix(serverPathSuffix) {
+                return pid
+            }
+        }
+        return nil
+    }
+
+    /// 用 libproc 直接读进程的 socket 状态。
+    /// 等价于 `lsof -a -p <pid> -i`，但不用 fork 子进程 —— 这个函数每 1.5s 调一次，
+    /// 每次都起一个 lsof 太浪费。UURemoteServer 跟本 App 同用户，读 fd 不需要额外授权。
+    private static func socketStats(pid: pid_t) -> SocketStats? {
+        let bufSize = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bufSize > 0 else { return nil }
+
+        let capacity = Int(bufSize) / MemoryLayout<proc_fdinfo>.stride + 32
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
+        let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, bufSize)
+        guard used > 0 else { return nil }
+
+        let count = min(Int(used) / MemoryLayout<proc_fdinfo>.stride, capacity)
+        var stats = SocketStats()
+
+        for fd in fds.prefix(count) where fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            let got = proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO,
+                                    &info, Int32(MemoryLayout<socket_fdinfo>.size))
+            guard got > 0 else { continue }
+
+            switch info.psi.soi_kind {
+            case Int32(SOCKINFO_TCP):
+                // BSD tcp_fsm.h: TCPS_LISTEN = 1, TCPS_ESTABLISHED = 4
+                switch info.psi.soi_proto.pri_tcp.tcpsi_state {
+                case 1: stats.listen += 1
+                case 4: stats.established += 1
+                default: break
+                }
+            case Int32(SOCKINFO_IN):
+                stats.udp += 1
+            default:
+                break
+            }
+        }
+        return stats
+    }
+}
+
+// MARK: - 监控与联动
+
+@MainActor
+final class UUControlMonitor: ObservableObject {
+    /// 当前是否被控（已过防抖）。
+    ///
+    /// 只有这个值和三个开关是 `@Published` —— 它们真的变了才需要重画菜单栏。
+    /// socket 计数之类每周期都在变的东西**不能** publish：`MenuBarExtra` 即使
+    /// 菜单是关着的也会跟着重算内容，实测每 1.5s publish 一次会白烧 1.2% CPU，
+    /// 而检测本身只占 0.002%。
+    @Published private(set) var isControlled = false
+
+    /// UU 有没有在跑。没跑时菜单里区分显示，避免"没被控"和"UU 没开"混淆。
+    /// 菜单打开时才读，不 publish。
+    private(set) var isUURunning = false
+
+    /// 最近一次读到的原始 socket 数，菜单里展示用于排查。同样不 publish。
+    private(set) var stats = SocketStats()
+
+    @Published var automationEnabled: Bool {
+        didSet {
+            defaults.set(automationEnabled, forKey: Keys.automation)
+            if automationEnabled { applyPolicy(force: true) }
+        }
+    }
+
+    @Published var manageDock: Bool {
+        didSet {
+            defaults.set(manageDock, forKey: Keys.manageDock)
+            if automationEnabled && manageDock { applyDock(showDock: isControlled) }
+        }
+    }
+
+    @Published var manageLinearMouse: Bool {
+        didSet {
+            defaults.set(manageLinearMouse, forKey: Keys.manageLinearMouse)
+            if automationEnabled && manageLinearMouse { applyLinearMouse(shouldRun: !isControlled) }
+        }
+    }
+
+    private enum Keys {
+        static let automation = "automationEnabled"
+        static let manageDock = "manageDock"
+        static let manageLinearMouse = "manageLinearMouse"
+    }
+
+    private let defaults = UserDefaults.standard
+    private var timer: Timer?
+
+    /// 连续读到几次相同结果才认。UU 断开时 socket 是一秒内归零的，
+    /// 本来不需要防抖；留 2 次是防串流重连之类的瞬时抖动导致 Dock 和
+    /// LinearMouse 来回横跳。
+    private let confirmationsNeeded = 2
+    private var pendingState: Bool?
+    private var pendingCount = 0
+
+    /// 上次真正下发过的状态。nil 表示还没下发过，用于启动时强制对齐一次。
+    private var appliedState: Bool?
+
+    init() {
+        if defaults.object(forKey: Keys.automation) == nil {
+            defaults.set(true, forKey: Keys.automation)
+            defaults.set(true, forKey: Keys.manageDock)
+            defaults.set(true, forKey: Keys.manageLinearMouse)
+        }
+        automationEnabled = defaults.bool(forKey: Keys.automation)
+        manageDock = defaults.bool(forKey: Keys.manageDock)
+        manageLinearMouse = defaults.bool(forKey: Keys.manageLinearMouse)
+
+        poll(initial: true)
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    deinit { timer?.invalidate() }
+
+    func refresh() { poll(initial: true) }
+
+    /// 菜单打开时调，返回当场读的实时值。
+    ///
+    /// 一次只要 0.03ms，所以直接在 view body 里调也无所谓。这样菜单里的
+    /// socket 计数不依赖 `@Published`，也就不会为了刷新几个诊断数字
+    /// 让菜单栏每 1.5s 重画一遍。数字在菜单打开的那一刻更新。
+    @discardableResult
+    func liveSnapshot() -> (stats: SocketStats, uuRunning: Bool) {
+        if let s = UUDetector.currentStats() {
+            stats = s
+            isUURunning = true
+        } else {
+            stats = SocketStats()
+            isUURunning = false
+        }
+        return (stats, isUURunning)
+    }
+
+    // MARK: 轮询
+
+    /// 轮询只做一件事：判断被控状态有没有变，变了就下发联动。
+    /// 不碰任何 `@Published` 属性（除了状态真的翻转时的 `isControlled`），
+    /// 所以稳态下这个定时器对 UI 零影响。
+    private func poll(initial: Bool = false) {
+        guard let s = UUDetector.currentStats() else {
+            isUURunning = false
+            stats = SocketStats()
+            settle(on: false, immediately: initial)
+            return
+        }
+        isUURunning = true
+        stats = s
+        settle(on: s.isControlled, immediately: initial)
+    }
+
+    /// 防抖：同一个读数连续出现 `confirmationsNeeded` 次才改状态。
+    private func settle(on newState: Bool, immediately: Bool) {
+        if newState == isControlled {
+            pendingState = nil
+            pendingCount = 0
+            // 状态没变，但可能是首次运行还没对齐过实际设置。
+            if immediately { applyPolicy() }
+            return
+        }
+
+        if immediately {
+            pendingState = nil
+            pendingCount = 0
+            isControlled = newState
+            applyPolicy()
+            return
+        }
+
+        if pendingState == newState {
+            pendingCount += 1
+        } else {
+            pendingState = newState
+            pendingCount = 1
+        }
+
+        guard pendingCount >= confirmationsNeeded else { return }
+        pendingState = nil
+        pendingCount = 0
+        isControlled = newState
+        applyPolicy()
+    }
+
+    // MARK: 联动动作
+
+    /// 被控 → 关 LinearMouse、显示 Dock；空闲 → 开 LinearMouse、隐藏 Dock。
+    ///
+    /// 被控时关 LinearMouse 是因为 UU 用 `CGEventPost(kCGHIDEventTap)` 从 HID 层注入
+    /// 事件，LinearMouse 会在下游把这些事件再加工一遍，手感全乱；显示 Dock 是因为
+    /// 手机端点 Dock 比记快捷键方便。
+    private func applyPolicy(force: Bool = false) {
+        guard automationEnabled else { return }
+        guard force || appliedState != isControlled else { return }
+        appliedState = isControlled
+
+        if manageDock { applyDock(showDock: isControlled) }
+        if manageLinearMouse { applyLinearMouse(shouldRun: !isControlled) }
+    }
+
+    private func applyDock(showDock: Bool) {
+        setDockAutoHide(!showDock)
+    }
+
+    private func setDockAutoHide(_ hide: Bool) {
+        // 已经是目标状态就不动，避免无谓地重启 Dock。
+        let current = UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide")
+        if current == hide { return }
+
+        run("/usr/bin/defaults", ["write", "com.apple.dock", "autohide", "-bool", hide ? "true" : "false"])
+        // Dock 只在启动时读这个键，必须重启它才生效。
+        run("/usr/bin/killall", ["Dock"])
+    }
+
+    private func applyLinearMouse(shouldRun: Bool) {
+        let running = NSRunningApplication
+            .runningApplications(withBundleIdentifier: Self.linearMouseBundleID)
+
+        if shouldRun {
+            guard running.isEmpty else { return }
+            guard let url = NSWorkspace.shared
+                .urlForApplication(withBundleIdentifier: Self.linearMouseBundleID) else { return }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            NSWorkspace.shared.openApplication(at: url, configuration: config)
+        } else {
+            // terminate() 走正常退出流程，让它保存自己的状态。
+            running.forEach { $0.terminate() }
+        }
+    }
+
+    static let linearMouseBundleID = "com.lujjjh.LinearMouse"
+
+    var isLinearMouseRunning: Bool {
+        !NSRunningApplication
+            .runningApplications(withBundleIdentifier: Self.linearMouseBundleID).isEmpty
+    }
+
+    var isDockHidden: Bool {
+        UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
+    }
+
+    @discardableResult
+    private func run(_ path: String, _ args: [String]) -> Bool {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = args
+        do {
+            try task.run()
+            task.waitUntilExit()
+            return task.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+}

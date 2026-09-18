@@ -8,13 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		A10000010000000000000001 /* VirtualStatusApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000001 /* VirtualStatusApp.swift */; };
-		A10000010000000000000002 /* DisplayMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000002 /* DisplayMonitor.swift */; };
+		A10000010000000000000002 /* UUControlMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000002 /* UUControlMonitor.swift */; };
 		A10000010000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000003 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000020000000000000001 /* VirtualStatusApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualStatusApp.swift; sourceTree = "<group>"; };
-		A10000020000000000000002 /* DisplayMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayMonitor.swift; sourceTree = "<group>"; };
+		A10000020000000000000002 /* UUControlMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UUControlMonitor.swift; sourceTree = "<group>"; };
 		A10000020000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000020000000000000010 /* VirtualStatus.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VirtualStatus.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -42,7 +42,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000020000000000000001 /* VirtualStatusApp.swift */,
-				A10000020000000000000002 /* DisplayMonitor.swift */,
+				A10000020000000000000002 /* UUControlMonitor.swift */,
 				A10000020000000000000003 /* Assets.xcassets */,
 			);
 			path = VirtualStatus;
@@ -121,7 +121,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000010000000000000001 /* VirtualStatusApp.swift in Sources */,
-				A10000010000000000000002 /* DisplayMonitor.swift in Sources */,
+				A10000010000000000000002 /* UUControlMonitor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
