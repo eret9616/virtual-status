@@ -159,14 +159,24 @@ final class UUControlMonitor: ObservableObject {
     private let defaults = UserDefaults.standard
     private var timer: Timer?
 
-    /// 连续读到几次相同结果才认。UU 断开时 socket 是一秒内归零的，
-    /// 本来不需要防抖；留 2 次是防串流重连之类的瞬时抖动导致 Dock 和
-    /// LinearMouse 来回横跳。
-    private let confirmationsNeeded = 2
-    private var pendingState: Bool?
+    /// 空闲时的轮询间隔。空闲是绝大多数时间,这里才是省电的关键。
+    /// 代价是手机连上后最多等 5 秒 Dock 才出来。
+    private let idleInterval: TimeInterval = 5
+
+    /// 被控时的轮询间隔。这时候 UU 自己在烧 10~15% CPU,
+    /// 我们这点开销是噪声,所以可以查勤一点,好快速发现断开。
+    private let controlledInterval: TimeInterval = 2
+
+    /// 允许系统把我们的唤醒和别的唤醒合并,而不是单独唤醒一次 CPU。
+    /// 能耗的大头是唤醒次数(打断芯片深度睡眠),不是那 0.03ms 的计算量。
+    private let toleranceRatio = 0.5
+
+    /// 断开时需要几次确认。连接方向不防抖 —— 想让 Dock 尽快出来;
+    /// 断开方向留 2 次,防串流重连之类的瞬时抖动导致 Dock 和 LinearMouse 横跳。
+    private let disconnectConfirmations = 2
     private var pendingCount = 0
 
-    /// 上次真正下发过的状态。nil 表示还没下发过，用于启动时强制对齐一次。
+    /// 上次真正下发过的状态。nil 表示还没下发过,用于启动时强制对齐一次。
     private var appliedState: Bool?
 
     init() {
@@ -180,12 +190,24 @@ final class UUControlMonitor: ObservableObject {
         manageLinearMouse = defaults.bool(forKey: Keys.manageLinearMouse)
 
         poll(initial: true)
-        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
-        }
+        rescheduleTimer()
     }
 
     deinit { timer?.invalidate() }
+
+    /// 按当前状态换定时器频率。只在状态翻转时调,不是每周期都重建。
+    private func rescheduleTimer() {
+        let interval = isControlled ? controlledInterval : idleInterval
+        if let t = timer, t.timeInterval == interval { return }
+
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+        t.tolerance = interval * toleranceRatio
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
 
     func refresh() { poll(initial: true) }
 
@@ -223,36 +245,32 @@ final class UUControlMonitor: ObservableObject {
         settle(on: s.isControlled, immediately: initial)
     }
 
-    /// 防抖：同一个读数连续出现 `confirmationsNeeded` 次才改状态。
+    /// 状态机:连接立即认,断开要连续 `disconnectConfirmations` 次才认。
     private func settle(on newState: Bool, immediately: Bool) {
         if newState == isControlled {
-            pendingState = nil
             pendingCount = 0
-            // 状态没变，但可能是首次运行还没对齐过实际设置。
+            // 状态没变,但可能是首次运行还没对齐过实际设置。
             if immediately { applyPolicy() }
             return
         }
 
-        if immediately {
-            pendingState = nil
+        // 连接方向(false→true)不等确认,想让 Dock 尽快出来。
+        // 启动时也直接认,好立刻对齐。
+        if newState || immediately {
             pendingCount = 0
             isControlled = newState
             applyPolicy()
+            rescheduleTimer()
             return
         }
 
-        if pendingState == newState {
-            pendingCount += 1
-        } else {
-            pendingState = newState
-            pendingCount = 1
-        }
-
-        guard pendingCount >= confirmationsNeeded else { return }
-        pendingState = nil
+        // 断开方向要确认,防瞬时抖动。
+        pendingCount += 1
+        guard pendingCount >= disconnectConfirmations else { return }
         pendingCount = 0
         isControlled = newState
         applyPolicy()
+        rescheduleTimer()
     }
 
     // MARK: 联动动作
