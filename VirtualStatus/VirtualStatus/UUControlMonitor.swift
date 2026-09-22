@@ -28,11 +28,15 @@ enum UUDetector {
     /// 只有 Helpers/UURemoteServer 这个负责实际的串流与 P2P。
     private static let serverPathSuffix = "UURemote.app/Contents/Helpers/UURemoteServer"
 
+    /// UU 各进程所在的目录前缀。滚动减速要认出「事件是 UU 注入的」,
+    /// 而注入方可能是这四个进程里的任意一个,所以按 bundle 路径整体匹配。
+    private static let bundlePathFragment = "UURemote.app/Contents/"
+
     /// 缓存住 UURemoteServer 的 pid。
     ///
-    /// 找 pid 要遍历全系统进程并对每个调 `proc_pidpath`，实测 0.64ms；
-    /// 而拿已知 pid 读 socket 只要 0.03ms。UURemoteServer 是常驻进程，
-    /// pid 几乎不变，所以缓存起来，只在读不到时才重新找。
+    /// 找 pid 要遍历全系统进程并对每个调 `proc_pidpath`,实测 0.64ms;
+    /// 而拿已知 pid 读 socket 只要 0.03ms。UURemoteServer 是常驻进程,
+    /// pid 几乎不变,所以缓存起来,只在读不到时才重新找。
     private static var cachedPid: pid_t?
 
     /// 当前是否正被网易 UU 远程控制。UU 没装或没跑都算 nil。
@@ -40,7 +44,7 @@ enum UUDetector {
         if let pid = cachedPid, let stats = socketStats(pid: pid) {
             return stats
         }
-        // 缓存失效（进程重启或首次调用），重新找一次。
+        // 缓存失效(进程重启或首次调用),重新找一次。
         guard let pid = findServerPid() else {
             cachedPid = nil
             return nil
@@ -49,26 +53,49 @@ enum UUDetector {
         return socketStats(pid: pid)
     }
 
+    /// UU 全部进程的 pid。滚动减速用它判断事件来源。
+    ///
+    /// 只在被控状态翻转时调一次(遍历全进程 0.64ms),不进轮询热路径。
+    static func allUUPIDs() -> Set<Int64> {
+        var result: Set<Int64> = []
+        forEachProcess { pid, path in
+            if path.contains(bundlePathFragment) {
+                result.insert(Int64(pid))
+            }
+        }
+        return result
+    }
+
     private static func findServerPid() -> pid_t? {
+        var found: pid_t?
+        forEachProcess { pid, path in
+            if found == nil, path.hasSuffix(serverPathSuffix) {
+                found = pid
+            }
+        }
+        return found
+    }
+
+    /// 遍历全系统进程,对每个给出 (pid, 可执行文件路径)。
+    private static func forEachProcess(_ body: (pid_t, String) -> Void) {
         var size = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
-        guard size > 0 else { return nil }
+        guard size > 0 else { return }
 
         let capacity = Int(size) / MemoryLayout<pid_t>.size + 64
         var pids = [pid_t](repeating: 0, count: capacity)
         size = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, size)
-        guard size > 0 else { return nil }
+        guard size > 0 else { return }
 
         let count = min(Int(size) / MemoryLayout<pid_t>.size, capacity)
         var pathBuf = [CChar](repeating: 0, count: 4096)
 
         for pid in pids.prefix(count) where pid > 0 {
-            pathBuf.withUnsafeMutableBufferPointer { $0.baseAddress?.update(repeating: 0, count: $0.count) }
-            guard proc_pidpath(pid, &pathBuf, 4096) > 0 else { continue }
-            if String(cString: pathBuf).hasSuffix(serverPathSuffix) {
-                return pid
+            pathBuf.withUnsafeMutableBufferPointer {
+                $0.baseAddress?.update(repeating: 0, count: $0.count)
             }
+            guard proc_pidpath(pid, &pathBuf, 4096) > 0 else { continue }
+            body(pid, String(cString: pathBuf))
         }
-        return nil
     }
 
     /// 用 libproc 直接读进程的 socket 状态。
@@ -150,10 +177,21 @@ final class UUControlMonitor: ObservableObject {
         }
     }
 
+    @Published var manageScrollSlower: Bool {
+        didSet {
+            defaults.set(manageScrollSlower, forKey: Keys.manageScrollSlower)
+            applyScrollSlower()
+        }
+    }
+
+    /// 滚动减速引擎。被控时自动启用,断开自动停。
+    let scroll = ScrollSlower.shared
+
     private enum Keys {
         static let automation = "automationEnabled"
         static let manageDock = "manageDock"
         static let manageLinearMouse = "manageLinearMouse"
+        static let manageScrollSlower = "manageScrollSlower"
     }
 
     private let defaults = UserDefaults.standard
@@ -185,9 +223,13 @@ final class UUControlMonitor: ObservableObject {
             defaults.set(true, forKey: Keys.manageDock)
             defaults.set(true, forKey: Keys.manageLinearMouse)
         }
+        if defaults.object(forKey: Keys.manageScrollSlower) == nil {
+            defaults.set(true, forKey: Keys.manageScrollSlower)
+        }
         automationEnabled = defaults.bool(forKey: Keys.automation)
         manageDock = defaults.bool(forKey: Keys.manageDock)
         manageLinearMouse = defaults.bool(forKey: Keys.manageLinearMouse)
+        manageScrollSlower = defaults.bool(forKey: Keys.manageScrollSlower)
 
         poll(initial: true)
         rescheduleTimer()
@@ -275,18 +317,33 @@ final class UUControlMonitor: ObservableObject {
 
     // MARK: 联动动作
 
-    /// 被控 → 关 LinearMouse、显示 Dock；空闲 → 开 LinearMouse、隐藏 Dock。
+    /// 被控 → 关 LinearMouse、显示 Dock、开滚动减速；
+    /// 空闲 → 开 LinearMouse、隐藏 Dock、停滚动减速。
     ///
     /// 被控时关 LinearMouse 是因为 UU 用 `CGEventPost(kCGHIDEventTap)` 从 HID 层注入
     /// 事件，LinearMouse 会在下游把这些事件再加工一遍，手感全乱；显示 Dock 是因为
-    /// 手机端点 Dock 比记快捷键方便。
+    /// 手机端点 Dock 比记快捷键方便；滚动减速是因为 UU 把远端每格滚动放大 12 倍。
     private func applyPolicy(force: Bool = false) {
+        // 滚动减速不受「自动切换」总开关管 —— 它是被控期间的核心体验,
+        // 总开关关掉通常是不想让 Dock/LinearMouse 被动,不代表想让滚动飞出去。
+        applyScrollSlower()
+
         guard automationEnabled else { return }
         guard force || appliedState != isControlled else { return }
         appliedState = isControlled
 
         if manageDock { applyDock(showDock: isControlled) }
         if manageLinearMouse { applyLinearMouse(shouldRun: !isControlled) }
+    }
+
+    private func applyScrollSlower() {
+        guard manageScrollSlower else {
+            scroll.setControlled(false, uuPIDs: [])
+            return
+        }
+        // 只在真被控时才去遍历进程拿 pid 列表(0.64ms),不进轮询热路径。
+        let pids = isControlled ? UUDetector.allUUPIDs() : []
+        scroll.setControlled(isControlled, uuPIDs: pids)
     }
 
     private func applyDock(showDock: Bool) {
