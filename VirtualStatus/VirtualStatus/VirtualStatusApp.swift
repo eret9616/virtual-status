@@ -1,55 +1,26 @@
 import SwiftUI
 
+/// 纯菜单栏 App。没有窗口,靠 AppDelegate 持有菜单栏图标。
+///
+/// 原来用 SwiftUI 的 `MenuBarExtra`,换成 AppKit 的唯一原因是默认菜单样式
+/// 塞不进滑块 —— 详见 [SliderMenuItemView] 的注释。
 @main
 struct VirtualStatusApp: App {
-    @StateObject private var monitor = UUControlMonitor()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuContentView(monitor: monitor)
-        } label: {
-            Image(systemName: monitor.isControlled
-                  ? "iphone.gen3.radiowaves.left.and.right"
-                  : "display")
-        }
+        // 纯菜单栏 App,不需要任何 Scene。Settings 是个空壳,
+        // 仅用来满足 App 协议对 body 的要求。
+        Settings { EmptyView() }
     }
 }
 
-struct MenuContentView: View {
-    @ObservedObject var monitor: UUControlMonitor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var monitor: UUControlMonitor!
+    private var menuController: MenuController!
 
-    var body: some View {
-        // 菜单打开时当场读一次实时值（0.03ms）。诊断数字不走 @Published，
-        // 否则菜单栏会为了刷新它们每 1.5s 重画一遍。
-        let live = monitor.liveSnapshot()
-
-        if monitor.isControlled {
-            Text("被网易 UU 控制中")
-        } else if live.uuRunning {
-            Text("空闲（UU 待机）")
-        } else {
-            Text("空闲（UU 未运行）")
-        }
-
-        Divider()
-
-        Toggle("自动切换", isOn: $monitor.automationEnabled)
-        Toggle("管 Dock", isOn: $monitor.manageDock)
-            .disabled(!monitor.automationEnabled)
-        Toggle("管 LinearMouse", isOn: $monitor.manageLinearMouse)
-            .disabled(!monitor.automationEnabled)
-
-        Divider()
-
-        Text("Dock \(monitor.isDockHidden ? "隐藏" : "显示")　"
-             + "LinearMouse \(monitor.isLinearMouseRunning ? "运行" : "已退")")
-        Text("LISTEN \(live.stats.listen)　UDP \(live.stats.udp)　EST \(live.stats.established)")
-
-        Divider()
-
-        Button("刷新") { monitor.refresh() }
-            .keyboardShortcut("r")
-        Button("退出") { NSApplication.shared.terminate(nil) }
-            .keyboardShortcut("q")
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        monitor = UUControlMonitor()
+        menuController = MenuController(monitor: monitor)
     }
 }

@@ -9,12 +9,18 @@
 /* Begin PBXBuildFile section */
 		A10000010000000000000001 /* VirtualStatusApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000001 /* VirtualStatusApp.swift */; };
 		A10000010000000000000002 /* UUControlMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000002 /* UUControlMonitor.swift */; };
+		A10000010000000000000004 /* ScrollSlower.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000004 /* ScrollSlower.swift */; };
+		A10000010000000000000006 /* SliderMenuItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000006 /* SliderMenuItem.swift */; };
+		A10000010000000000000005 /* MenuController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000005 /* MenuController.swift */; };
 		A10000010000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000020000000000000003 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000020000000000000001 /* VirtualStatusApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualStatusApp.swift; sourceTree = "<group>"; };
 		A10000020000000000000002 /* UUControlMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UUControlMonitor.swift; sourceTree = "<group>"; };
+		A10000020000000000000004 /* ScrollSlower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollSlower.swift; sourceTree = "<group>"; };
+		A10000020000000000000006 /* SliderMenuItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SliderMenuItem.swift; sourceTree = "<group>"; };
+		A10000020000000000000005 /* MenuController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuController.swift; sourceTree = "<group>"; };
 		A10000020000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000020000000000000010 /* VirtualStatus.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VirtualStatus.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -43,6 +49,9 @@
 			children = (
 				A10000020000000000000001 /* VirtualStatusApp.swift */,
 				A10000020000000000000002 /* UUControlMonitor.swift */,
+				A10000020000000000000004 /* ScrollSlower.swift */,
+				A10000020000000000000006 /* SliderMenuItem.swift */,
+				A10000020000000000000005 /* MenuController.swift */,
 				A10000020000000000000003 /* Assets.xcassets */,
 			);
 			path = VirtualStatus;
@@ -122,6 +131,9 @@
 			files = (
 				A10000010000000000000001 /* VirtualStatusApp.swift in Sources */,
 				A10000010000000000000002 /* UUControlMonitor.swift in Sources */,
+				A10000010000000000000004 /* ScrollSlower.swift in Sources */,
+				A10000010000000000000005 /* MenuController.swift in Sources */,
+				A10000010000000000000006 /* SliderMenuItem.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -180,7 +192,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "UUScrollSlow Local Signing";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -202,7 +215,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "UUScrollSlow Local Signing";
+				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
