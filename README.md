@@ -2,8 +2,8 @@
 
 macOS 菜单栏小工具：检测这台 Mac **是否正被网易 UU 远程控制**，并据此自动切换两个设置。
 
-- **被控中**：退出 LinearMouse、放出 Dock
-- **空闲**：启动 LinearMouse、隐藏 Dock
+- **被控中**：退出 LinearMouse、放出 Dock、断开优派 VX24 显示器
+- **空闲**：启动 LinearMouse、隐藏 Dock、接回 VX24（只接回自己断开的）
 
 被控时关 LinearMouse 是因为 UU 用 `CGEventPost(kCGHIDEventTap)` 从 HID 层注入鼠标事件，LinearMouse 会在下游把这些事件再加工一遍，手感全乱；放出 Dock 是因为手机端点 Dock 比记快捷键方便。
 
@@ -64,6 +64,8 @@ UU 装好后有四个进程常驻（`UURemoteDaemon` / `UURemoteService` / `UURe
 
 诊断手段:`ps -o time= -p <pid>` 取两次算差值(别信 `%cpu` 那列的瞬时值)、`sample <pid> 3` 看调用栈、`sudo powermetrics --samplers tasks` 看唤醒次数。
 
+显示器通过 BetterDisplay 的通知集成接口断开/接回（`set -tagID=8 -connected=off|on`，和在 BetterDisplay 菜单里手动断开是同一个操作）。需要在 BetterDisplay 设置 → Application → Integration 里打开 notification based integration；tagID 是 BetterDisplay 本机分配的，重装或重置后要改 `BetterDisplayClient.swift` 里的常量。
+
 ## 权限
 
 不需要辅助功能、屏幕录制之类的授权。只读进程信息 + 调 `defaults` / `killall Dock` / 启停 LinearMouse。
@@ -77,7 +79,7 @@ open virtual-status/VirtualStatus/VirtualStatus.xcodeproj
 
 Xcode ⌘R 运行，App 驻留菜单栏。要常驻就 Archive 后丢 `/Applications`，加到登录项。
 
-菜单里三个开关：总开关「自动切换」，以及「管 Dock」「管 LinearMouse」可分别关掉。下方显示当前 Dock / LinearMouse 状态和实时的 socket 计数（`LISTEN / UDP / EST`），排查时能直接看到判据。
+菜单里四个开关：总开关「自动切换」，以及「管 Dock」「管 LinearMouse」「管优派显示器」可分别关掉。下方显示当前 Dock / LinearMouse 状态和实时的 socket 计数（`LISTEN / UDP / EST`），排查时能直接看到判据。
 
 需要 macOS 13+。
 

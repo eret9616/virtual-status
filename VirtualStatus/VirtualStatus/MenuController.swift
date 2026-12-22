@@ -67,8 +67,8 @@ final class MenuController: NSObject, NSMenuDelegate {
         menu.addItem(disabled(stateTitle))
         menu.addItem(.separator())
 
-        // ── Dock / LinearMouse 自动切换 ────────────
-        menu.addItem(check("自动切换 Dock / LinearMouse",
+        // ── Dock / LinearMouse / 优派显示器 自动切换 ──
+        menu.addItem(check("自动切换",
                            on: monitor.automationEnabled,
                            action: #selector(toggleAutomation)))
         menu.addItem(check("管 Dock", on: monitor.manageDock,
@@ -76,6 +76,9 @@ final class MenuController: NSObject, NSMenuDelegate {
                            enabled: monitor.automationEnabled))
         menu.addItem(check("管 LinearMouse", on: monitor.manageLinearMouse,
                            action: #selector(toggleLinearMouse),
+                           enabled: monitor.automationEnabled))
+        menu.addItem(check("管优派显示器", on: monitor.manageViewSonic,
+                           action: #selector(toggleViewSonic),
                            enabled: monitor.automationEnabled))
         menu.addItem(.separator())
 
@@ -215,6 +218,7 @@ final class MenuController: NSObject, NSMenuDelegate {
     @objc private func toggleAutomation() { monitor.automationEnabled.toggle() }
     @objc private func toggleDock() { monitor.manageDock.toggle() }
     @objc private func toggleLinearMouse() { monitor.manageLinearMouse.toggle() }
+    @objc private func toggleViewSonic() { monitor.manageViewSonic.toggle() }
     @objc private func toggleManageScroll() { monitor.manageScrollSlower.toggle() }
     @objc private func toggleUserDisabled() { scroll.userDisabled.toggle() }
     @objc private func promptPermission() { scroll.promptForPermission() }

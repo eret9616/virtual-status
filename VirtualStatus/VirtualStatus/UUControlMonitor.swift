@@ -177,6 +177,14 @@ final class UUControlMonitor: ObservableObject {
         }
     }
 
+    @Published var manageViewSonic: Bool {
+        didSet {
+            defaults.set(manageViewSonic, forKey: Keys.manageViewSonic)
+            // 打开就按当前状态对齐;关掉时如果屏是我们断的,接回去,别让它一直断着。
+            applyViewSonic(controlled: automationEnabled && manageViewSonic && isControlled)
+        }
+    }
+
     @Published var manageScrollSlower: Bool {
         didSet {
             defaults.set(manageScrollSlower, forKey: Keys.manageScrollSlower)
@@ -192,6 +200,8 @@ final class UUControlMonitor: ObservableObject {
         static let manageDock = "manageDock"
         static let manageLinearMouse = "manageLinearMouse"
         static let manageScrollSlower = "manageScrollSlower"
+        static let manageViewSonic = "manageViewSonic"
+        static let viewSonicDisconnectedByUs = "viewSonicDisconnectedByUs"
     }
 
     private let defaults = UserDefaults.standard
@@ -226,10 +236,14 @@ final class UUControlMonitor: ObservableObject {
         if defaults.object(forKey: Keys.manageScrollSlower) == nil {
             defaults.set(true, forKey: Keys.manageScrollSlower)
         }
+        if defaults.object(forKey: Keys.manageViewSonic) == nil {
+            defaults.set(true, forKey: Keys.manageViewSonic)
+        }
         automationEnabled = defaults.bool(forKey: Keys.automation)
         manageDock = defaults.bool(forKey: Keys.manageDock)
         manageLinearMouse = defaults.bool(forKey: Keys.manageLinearMouse)
         manageScrollSlower = defaults.bool(forKey: Keys.manageScrollSlower)
+        manageViewSonic = defaults.bool(forKey: Keys.manageViewSonic)
 
         poll(initial: true)
         rescheduleTimer()
@@ -280,11 +294,13 @@ final class UUControlMonitor: ObservableObject {
             isUURunning = false
             stats = SocketStats()
             settle(on: false, immediately: initial)
+            retryViewSonicReconnectIfNeeded()
             return
         }
         isUURunning = true
         stats = s
         settle(on: s.isControlled, immediately: initial)
+        retryViewSonicReconnectIfNeeded()
     }
 
     /// 状态机:连接立即认,断开要连续 `disconnectConfirmations` 次才认。
@@ -334,6 +350,51 @@ final class UUControlMonitor: ObservableObject {
 
         if manageDock { applyDock(showDock: isControlled) }
         if manageLinearMouse { applyLinearMouse(shouldRun: !isControlled) }
+        if manageViewSonic { applyViewSonic(controlled: isControlled) }
+    }
+
+    // MARK: 优派显示器
+
+    /// 是不是我们断开的。只接回自己断的,用户自己在 BetterDisplay 里断的不碰。
+    /// 存盘是为了 App 在被控期间重启后,断开时还知道要接回去。
+    private var viewSonicDisconnectedByUs: Bool {
+        get { defaults.bool(forKey: Keys.viewSonicDisconnectedByUs) }
+        set { defaults.set(newValue, forKey: Keys.viewSonicDisconnectedByUs) }
+    }
+
+    /// 串行执行,保证「断开」和「接回」按状态翻转的顺序发给 BetterDisplay。
+    private var viewSonicTask: Task<Void, Never>?
+    private var viewSonicInFlight = 0
+
+    /// 被控 → 屏连着就断开;空闲 → 是我们断的就接回。
+    /// 只在状态翻转时做一次,期间用户或系统又改了连接状态就随它,不来回抢。
+    private func applyViewSonic(controlled: Bool) {
+        let previous = viewSonicTask
+        viewSonicInFlight += 1
+        viewSonicTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer { self.viewSonicInFlight -= 1 }
+            if controlled {
+                guard !self.viewSonicDisconnectedByUs,
+                      await ViewSonicDisplay.isConnected() == true else { return }
+                if await ViewSonicDisplay.setConnected(false) {
+                    self.viewSonicDisconnectedByUs = true
+                }
+            } else {
+                guard self.viewSonicDisconnectedByUs else { return }
+                if await ViewSonicDisplay.setConnected(true) {
+                    self.viewSonicDisconnectedByUs = false
+                }
+            }
+        }
+    }
+
+    /// 空闲时只要屏还是我们断的就接回:接回失败(比如 BetterDisplay 当时没开)
+    /// 或者被控期间关了开关,都靠这里在之后的轮询里补上。不看开关,断了就得还。
+    private func retryViewSonicReconnectIfNeeded() {
+        guard !isControlled, viewSonicDisconnectedByUs, viewSonicInFlight == 0 else { return }
+        applyViewSonic(controlled: false)
     }
 
     private func applyScrollSlower() {
