@@ -202,6 +202,7 @@ final class UUControlMonitor: ObservableObject {
         static let manageScrollSlower = "manageScrollSlower"
         static let manageViewSonic = "manageViewSonic"
         static let viewSonicDisconnectedByUs = "viewSonicDisconnectedByUs"
+        static let mainDisplayBeforeViewSonicOff = "mainDisplayBeforeViewSonicOff"
     }
 
     private let defaults = UserDefaults.standard
@@ -245,9 +246,16 @@ final class UUControlMonitor: ObservableObject {
         manageScrollSlower = defaults.bool(forKey: Keys.manageScrollSlower)
         manageViewSonic = defaults.bool(forKey: Keys.manageViewSonic)
 
+        // UU 断开时会锁屏,锁屏期间不接回;解锁那一刻马上补上,不等下一轮轮询。
+        unlockObserver = UnlockObserver { [weak self] in
+            Task { @MainActor in self?.retryViewSonicReconnectIfNeeded() }
+        }
+
         poll(initial: true)
         rescheduleTimer()
     }
+
+    private var unlockObserver: UnlockObserver?
 
     deinit { timer?.invalidate() }
 
@@ -378,16 +386,36 @@ final class UUControlMonitor: ObservableObject {
             if controlled {
                 guard !self.viewSonicDisconnectedByUs,
                       await ViewSonicDisplay.isConnected() == true else { return }
-                if await ViewSonicDisplay.setConnected(false) {
-                    self.viewSonicDisconnectedByUs = true
-                }
+                // 先记下再断:断开要几秒才生效,回读超时也得保证空闲时会接回。
+                self.viewSonicDisconnectedByUs = true
+                self.defaults.set(Int(CGMainDisplayID()), forKey: Keys.mainDisplayBeforeViewSonicOff)
+                await ViewSonicDisplay.setConnected(false)
             } else {
-                guard self.viewSonicDisconnectedByUs else { return }
-                if await ViewSonicDisplay.setConnected(true) {
-                    self.viewSonicDisconnectedByUs = false
-                }
+                guard self.viewSonicDisconnectedByUs, !Self.isScreenLocked else { return }
+                guard await ViewSonicDisplay.setConnected(true) else { return }
+                self.viewSonicDisconnectedByUs = false
+                await self.restoreMainDisplayAfterReconnect()
             }
         }
+    }
+
+    /// 接回后 macOS 会按它存的布局把优派设成主屏,Dock 跟着乱、划不出来。
+    /// 等布局切完,把主屏改回断开前那块,再重启 Dock 让它按新布局重排。
+    private func restoreMainDisplayAfterReconnect() async {
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        let saved = defaults.integer(forKey: Keys.mainDisplayBeforeViewSonicOff)
+        if saved > 0, CGMainDisplayID() != CGDirectDisplayID(saved),
+           CGDisplayIsActive(CGDirectDisplayID(saved)) != 0 {
+            await ViewSonicDisplay.setMain(displayID: UInt32(saved))
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        run("/usr/bin/killall", ["Dock"])
+    }
+
+    /// 屏幕是否锁着。UU 断开时会锁屏。
+    private static var isScreenLocked: Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return d["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
     /// 空闲时只要屏还是我们断的就接回:接回失败(比如 BetterDisplay 当时没开)
@@ -462,4 +490,20 @@ final class UUControlMonitor: ObservableObject {
             return false
         }
     }
+}
+
+/// 收系统解锁通知。分布式通知必须 deliverImmediately,菜单栏 App 不在前台时默认会被挂起。
+private final class UnlockObserver: NSObject {
+    private let handler: () -> Void
+
+    init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(fire),
+            name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
+            suspensionBehavior: .deliverImmediately)
+    }
+
+    @objc private func fire() { handler() }
 }

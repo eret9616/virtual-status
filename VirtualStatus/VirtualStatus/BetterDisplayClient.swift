@@ -87,15 +87,24 @@ enum ViewSonicDisplay {
 
     /// 连上或断开,返回最后是不是到了目标状态。
     ///
-    /// 不能只看回复的 result:目标已经是该状态时(比如对断开的屏再发断开)它回 false,
-    /// 而且文档说写操作可能只是排队,立刻读还是旧值。所以没报成功时等 1 秒再读一次实际状态。
+    /// 回复的 result 不可信:目标已经是该状态时(比如对断开的屏再发断开)它回 false;
+    /// 回 true 也只是排队,实测接回要 5~7 秒才读到 on。所以一律回读实际状态,最多等 15 秒。
     @MainActor
     @discardableResult
     static func setConnected(_ on: Bool) async -> Bool {
-        let r = await BetterDisplayClient.shared.send(
+        _ = await BetterDisplayClient.shared.send(
             ["set"], ["tagID": tagID, "connected": on ? "on" : "off"])
-        if r?.result == true { return true }
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
-        return await isConnected() == on
+        for _ in 0..<15 {
+            if await isConnected() == on { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return false
+    }
+
+    /// 把主屏设成指定的显示器(CGDirectDisplayID)。
+    @MainActor
+    static func setMain(displayID: UInt32) async {
+        _ = await BetterDisplayClient.shared.send(
+            ["set"], ["displayID": String(displayID), "main": "on"])
     }
 }
