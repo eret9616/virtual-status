@@ -92,14 +92,21 @@ enum ViewSonicDisplay {
     @MainActor
     @discardableResult
     static func setConnected(_ on: Bool) async -> Bool {
+        // 断开期间 BetterDisplay 有时会把这块屏从列表里丢掉,按 tagID 再也找不到,
+        // get/set 一律回 false(12-23 晚上遇到过)。接回前先问一下,不认了就直接 connectAllDisplays。
+        if on, await isConnected() == nil { return await connectAll() }
         _ = await BetterDisplayClient.shared.send(
             ["set"], ["tagID": tagID, "connected": on ? "on" : "off"])
         if await waitFor(on) { return true }
-        guard on else { return false }
-        // 断开期间 BetterDisplay 有时会把这块屏从列表里丢掉,按 tagID 再也找不到,
-        // get/set 一律回 false(12-23 晚上遇到过)。这时只能用 connectAllDisplays 兜底。
+        // 问的时候还认、按 tagID 接回却没成,也兜底一次。
+        return on ? await connectAll() : false
+    }
+
+    /// 连上所有被断开的物理显示器。本机只外接了优派,所以等同于只接回它。
+    @MainActor
+    private static func connectAll() async -> Bool {
         _ = await BetterDisplayClient.shared.send(["perform"], ["connectAllDisplays": nil])
-        return await waitFor(on)
+        return await waitFor(true)
     }
 
     @MainActor
