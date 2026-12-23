@@ -94,6 +94,16 @@ enum ViewSonicDisplay {
     static func setConnected(_ on: Bool) async -> Bool {
         _ = await BetterDisplayClient.shared.send(
             ["set"], ["tagID": tagID, "connected": on ? "on" : "off"])
+        if await waitFor(on) { return true }
+        guard on else { return false }
+        // 断开期间 BetterDisplay 有时会把这块屏从列表里丢掉,按 tagID 再也找不到,
+        // get/set 一律回 false(12-23 晚上遇到过)。这时只能用 connectAllDisplays 兜底。
+        _ = await BetterDisplayClient.shared.send(["perform"], ["connectAllDisplays": nil])
+        return await waitFor(on)
+    }
+
+    @MainActor
+    private static func waitFor(_ on: Bool) async -> Bool {
         for _ in 0..<15 {
             if await isConnected() == on { return true }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
